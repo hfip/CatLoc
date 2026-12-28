@@ -1,0 +1,34 @@
+name: Build IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [l10n/arabic]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          ls /Applications | grep Xcode || true
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project CatLoc.xcodeproj -scheme CatLoc -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find build -name 'CatLoc.app' -path '*Release-iphoneos*' | head -1)
+          echo "APP=$APP"
+          ls "$APP" | grep -E 'lproj' || true
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry CatLoc-unsigned.ipa Payload
+          ls -lh CatLoc-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CatLoc-unsigned-ipa
+          path: CatLoc-unsigned.ipa
