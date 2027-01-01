@@ -1,0 +1,83 @@
+name: Arabic RTL preview test
+on:
+  push:
+    branches: [arabic-review]
+    paths:
+      - 'arabic-preview/**'
+      - '.github/workflows/arabic-preview-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up isolated browser test
+        run: |
+          npm install --prefix "$RUNNER_TEMP/rtl-preview" playwright@1.51.1
+          "$RUNNER_TEMP/rtl-preview/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Test Arabic preview layouts
+        env:
+          NODE_PATH: ${{ runner.temp }}/rtl-preview/node_modules
+        run: |
+          mkdir -p preview-results
+          node <<'JS'
+          const { chromium } = require('playwright');
+          const { pathToFileURL } = require('node:url');
+          const path = require('node:path');
+          (async () => {
+            const browser = await chromium.launch({headless: true});
+            const page = await browser.newPage();
+            const issues = [];
+            page.on('pageerror', e => issues.push(e.message));
+            const url = pathToFileURL(path.resolve('arabic-preview/index.html')).href;
+            await page.route('**/*', route => route.request().url().startsWith('file:') ? route.continue() : route.abort());
+            async function layout(width, view, theme) {
+              const results = await page.evaluate(() => ({
+                dir: getComputedStyle(document.documentElement).direction,
+                overflow: document.documentElement.scrollWidth > innerWidth + 1,
+                lang: document.documentElement.lang,
+                clipping: [...document.querySelectorAll('button, .row-text, h1, h2, .notice, label')].filter(el => {
+                  if (!el.getClientRects().length) return false;
+                  const box = el.getBoundingClientRect();
+                  return box.right > innerWidth+1 || box.left < -1 || el.scrollWidth > el.clientWidth+1;
+                }).map(el => el.textContent.trim())
+              }));
+              if (results.dir !== 'rtl' || results.lang !== 'ar' || results.overflow || results.clipping.length)
+                issues.push(JSON.stringify({width, view, theme, ...results}));
+              await page.screenshot({path: 'preview-results/'+width+'-'+view+'-'+theme+'.png',fullPage:true});
+            }
+            for (const width of [320, 375, 390, 430]) {
+              await page.setViewportSize({width,height:844});
+              await page.goto(url);
+              await layout(width,'settings','light');
+              await page.locator('[data-theme-choice=dark]').click();
+              await layout(width,'settings','dark');
+              await page.locator('#about-open').click();
+              if (!await page.locator('#about-dialog').evaluate(el => el.open)) issues.push('Dialog failed');
+              await page.locator('#done').click();
+              await page.locator('#tab-favorites').click();
+              await page.locator('#search').fill('تجربة');
+              await page.locator('#clear').click();
+              if (await page.locator('#search').inputValue() !== '') issues.push('Clear search failed');
+              await layout(width,'favorites','dark');
+              await page.locator('#tab-settings').click();
+              await page.locator('[data-theme-choice=light]').click();
+              await page.locator('#tab-favorites').click();
+              await layout(width,'favorites','light');
+              console.log(width + 'px: four preview states checked');
+            }
+            await browser.close();
+            if (issues.length) throw new Error(issues.join('\n'));
+            console.log('Passed RTL, overflow, themes, tabs, dialog and search clearing.');
+          })().catch(e=>{console.error(e);process.exit(1);});
+          JS
+      - name: Save preview screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arabic-rtl-preview-screenshots
+          path: preview-results/
+          if-no-files-found: warn

@@ -1,0 +1,58 @@
+name: Arabic localization check
+on:
+  push:
+    branches: [arabic-review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Arabic string catalogs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          catalogs = (
+              "Sources/Shared/Localizable.xcstrings",
+              "Resources/InfoPlist.xcstrings",
+              "Tunnel/Localizable.xcstrings",
+              "Tunnel/InfoPlist.xcstrings",
+          )
+
+          def valid(node):
+              if "stringUnit" in node:
+                  unit = node["stringUnit"]
+                  return unit.get("state") == "translated" and bool(unit.get("value", "").strip())
+              groups = node.get("variations", {})
+              if not groups:
+                  return False
+              for name, choices in groups.items():
+                  if name == "plural" and not {"zero", "one", "two", "few", "many", "other"}.issubset(choices):
+                      return False
+                  if not choices or not all(valid(choice) for choice in choices.values()):
+                      return False
+              return True
+
+          total = 0
+          failures = []
+          for filename in catalogs:
+              catalog = json.loads(Path(filename).read_text(encoding="utf-8"))
+              strings = catalog["strings"]
+              if not strings:
+                  failures.append(f"{filename}: empty catalog")
+              total += len(strings)
+              for key, entry in strings.items():
+                  arabic = entry.get("localizations", {}).get("ar", {})
+                  if not valid(arabic):
+                      failures.append(f"{filename}: {key}")
+              print(f"{filename}: {len(strings)} entries")
+          print(f"Total: {total} Arabic entries checked")
+          if failures:
+              raise SystemExit("\n".join(failures))
+          print("Arabic catalog validation passed.")
+          PY
